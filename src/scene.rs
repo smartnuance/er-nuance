@@ -108,6 +108,8 @@ pub struct EntityGeom {
     pub title_w: f32,
     /// Width of each tag chip in the header.
     pub tag_w: Vec<f32>,
+    /// Width of the rule badge after the tags; 0 when no rule reaches the entity.
+    pub rule_w: f32,
     /// Height of the description block (0 without description).
     pub desc_h: f32,
     /// Height of each attribute row; taller when enum options are listed below it.
@@ -210,6 +212,10 @@ pub struct Scene {
     pub timeline: Option<timeline::Layout>,
     /// Roadmaps: muting and flags.
     pub analysis: roadmap::Analysis,
+    /// Which business rules reach which entity and field.
+    pub rules: crate::rules::Index,
+    /// What is wrong with the business rules.
+    pub findings: Vec<crate::rules::Finding>,
     /// Roadmaps: where each open ticket was put (x absolute, y from its row's top), kept while
     /// its epic is collapsed.
     floating: Vec<Option<Pos2>>,
@@ -239,6 +245,8 @@ impl Scene {
         let grouping = grouping::compute(&diagram, mode);
         let saved = saved.filter(|s| s.mode == Some(mode));
         let roadmap = diagram.is_roadmap();
+        // Before the geometry: the header of an entity counts the rules that reach it.
+        let rules = crate::rules::index(&diagram);
 
         let ents = diagram
             .entities
@@ -248,7 +256,8 @@ impl Scene {
                 let geom = if roadmap {
                     ticket_geom(e, m)
                 } else {
-                    entity_geom(e, diff.as_ref().map(|d| &d.entities[i]), m)
+                    let ruled = (rules.of_entity[i].len(), rules.of_field[i].iter().any(|r| !r.is_empty()));
+                    entity_geom(e, diff.as_ref().map(|d| &d.entities[i]), ruled, m)
                 };
                 let s = saved.and_then(|s| s.entities.get(&e.id));
                 EntState {
@@ -313,9 +322,16 @@ impl Scene {
             diff,
             timeline: None,
             analysis: roadmap::Analysis::default(),
+            rules,
+            findings: Vec::new(),
             floating: Vec::new(),
         };
         scene.analysis = roadmap::analyze(&scene.diagram);
+        // In diff mode the findings are those of the new version: see `DiffMarks::findings`.
+        scene.findings = match &scene.diff {
+            Some(d) => d.findings.clone(),
+            None => crate::rules::check(&scene.diagram),
+        };
         scene.place(saved);
         scene
     }
@@ -1023,7 +1039,16 @@ fn ticket_geom(e: &crate::model::Entity, m: &dyn Measure) -> EntityGeom {
     EntityGeom { collapsed: size, expanded: size, desc_h, ..Default::default() }
 }
 
-fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, m: &dyn Measure) -> EntityGeom {
+/// The badge after an entity's tags that counts the business rules reaching it: `§3`.
+pub fn rule_badge(rules: usize) -> String {
+    format!("{RULE_MARK}{rules}")
+}
+
+/// Marks what business rules are about: the badge of an entity, and each field a rule names.
+pub const RULE_MARK: &str = "§";
+
+/// `ruled`: how many rules reach the entity, and whether a rule names one of its fields.
+fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, ruled: (usize, bool), m: &dyn Measure) -> EntityGeom {
     let title_w = m.width(e.display_name(), Font::Name);
     let tag_w: Vec<f32> = e
         .tags
@@ -1035,7 +1060,13 @@ fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, m: &dyn Measure
     } else {
         TAG_AFTER_NAME + tag_w.iter().map(|w| w + TAG_GAP).sum::<f32>() - TAG_GAP
     };
-    let name_w = title_w + tags_w;
+    // The rule badge is a chip like a tag, and comes where the next tag would.
+    let rule_w = match ruled.0 {
+        0 => 0.0,
+        n => m.width(&rule_badge(n), Font::Small) + 2.0 * TAG_PAD,
+    };
+    let before_badge = if tag_w.is_empty() { TAG_AFTER_NAME } else { TAG_GAP };
+    let name_w = title_w + tags_w + if rule_w > 0.0 { before_badge + rule_w } else { 0.0 };
     let n = e.attributes.len();
     // Right of the name: the field count, with the diff sign before it (or the sign alone).
     let sign = d.map_or("", |d| d.status.sign());
@@ -1059,6 +1090,7 @@ fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, m: &dyn Measure
             desc_h,
             title_w,
             tag_w,
+            rule_w,
             ..Default::default()
         };
     }
@@ -1076,6 +1108,10 @@ fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, m: &dyn Measure
     let mut w = 2.0 * PAD + type_w + COL_GAP + fname_w;
     if keys_w > 0.0 {
         w += COL_GAP + keys_w;
+    }
+    // Room at the right end of the rows for the mark of a field that a rule names.
+    if ruled.1 {
+        w += COL_GAP + m.width(RULE_MARK, Font::Field);
     }
     let options: Vec<Option<String>> = e.attributes.iter().map(|a| a.enum_options()).collect();
     if options.iter().any(Option::is_some) {
@@ -1098,6 +1134,7 @@ fn entity_geom(e: &crate::model::Entity, d: Option<&EntityDiff>, m: &dyn Measure
         name_w: fname_w,
         title_w,
         tag_w,
+        rule_w,
         desc_h,
         rows,
         options_w,
@@ -1339,6 +1376,58 @@ string name }
         s.set_groups_expanded(&[false, true]);
         assert!(!s.grps[0].expanded && s.grps[1].expanded);
         assert!(no_top_overlap(&s));
+    }
+
+    #[test]
+    fn rules_widen_the_header_and_the_rows_of_what_they_reach_and_nothing_else() {
+        let ruled = format!("{SRC}%% rule name_set invariant on CUSTOMER.name: Every customer has a name.\n");
+        let mut s = Scene::new(parse(&ruled), GroupingMode::File, None, &CharMeasure);
+        let plain = scene();
+        let (g, p) = (&s.ents[0].geom, &plain.ents[0].geom);
+        // A chip like a tag's: the text with padding on both sides.
+        assert_eq!(g.rule_w, CharMeasure.width(&rule_badge(1), Font::Small) + 2.0 * TAG_PAD);
+        assert_eq!(p.rule_w, 0.0);
+        let badge = TAG_AFTER_NAME + g.rule_w;
+        let mark = COL_GAP + CharMeasure.width(RULE_MARK, Font::Field);
+        assert!((g.collapsed.x - (p.collapsed.x + badge)).abs() < 0.01, "{} {}", g.collapsed.x, p.collapsed.x);
+        assert!((g.expanded.x - (p.expanded.x + mark).max(g.collapsed.x)).abs() < 0.01, "{} {}", g.expanded.x, p.expanded.x);
+        assert_eq!((g.rows.len(), g.expanded.y), (2, p.expanded.y), "no row is taller");
+        // What no rule reaches keeps its size.
+        for e in 1..s.ents.len() {
+            assert_eq!(s.ents[e].geom.collapsed, plain.ents[e].geom.collapsed);
+        }
+        assert!(no_top_overlap(&s));
+        // Badge and marks are drawn, not clicked: a row is found by its height, also at its end.
+        s.set_group_expanded(0, true);
+        s.set_fields(&[0], true);
+        s.snap();
+        let r = s.entity_rect(0, Which::Shown);
+        let h = s.hit_test(pos2(r.max.x - 2.0, r.min.y + HEADER_H + ROW_H * 1.5)).unwrap();
+        assert_eq!((h.node, h.field), (NodeRef::Entity(0), Some(1)));
+        // After the tags the badge takes the place of the next chip.
+        let tagged = format!("{ruled}%% describe CUSTOMER: #vip Buys things.\n");
+        let t = Scene::new(parse(&tagged), GroupingMode::File, None, &CharMeasure);
+        let chip = TAG_AFTER_NAME + t.ents[0].geom.tag_w[0];
+        let after_chip = TAG_GAP + t.ents[0].geom.rule_w;
+        assert!((t.ents[0].geom.collapsed.x - (p.collapsed.x + chip + after_chip)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_layout_saved_before_the_rules_came_still_has_room() {
+        let mut before = scene();
+        before.set_all_groups_expanded(true);
+        let saved = before.to_saved([0.0, 0.0, 1.0]);
+        let ruled = format!(
+            "{SRC}%% rule a_rule invariant on CUSTOMER, ORDER, LINE: A rule about `PRODUCT` and `CATEGORY`.\n"
+        );
+        let s = Scene::new(parse(&ruled), GroupingMode::File, Some(&saved), &CharMeasure);
+        assert!(s.grps.iter().all(|g| g.expanded));
+        for g in &s.grouping.groups {
+            let rects: Vec<Rect> = g.members.iter().map(|&e| s.entity_rect(e, Which::Target)).collect();
+            for (i, a) in rects.iter().enumerate() {
+                assert!(rects[i + 1..].iter().all(|b| !a.intersects(*b)), "members of {} overlap", g.name);
+            }
+        }
     }
 
     const ROADMAP: &str = "flowchart LR\n%% milestone m1\nsubgraph E[\"Epic\"]\na\nb\nend\nc\n%% ticket a: plan=m1\n";

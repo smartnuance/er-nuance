@@ -12,6 +12,90 @@ use crate::vcs::{self, GitFile, Rev};
 
 pub const EXAMPLE: &str = include_str!("../examples/commerce.mmd");
 
+/// The example as the README changes it in "Business rules by example", for the tests that keep
+/// that section true and for its screenshots.
+#[cfg(test)]
+pub mod readme {
+    use super::EXAMPLE;
+
+    const README: &str = include_str!("../README.md");
+
+    /// What the README shows as printed by `command`: the lines after `$ command`, to the end
+    /// of that block.
+    pub fn printed(command: &str) -> Vec<&'static str> {
+        let prompt = format!("$ {command}");
+        let at = README.lines().position(|l| l == prompt).unwrap_or_else(|| panic!("the README does not run: {command}"));
+        README.lines().skip(at + 1).take_while(|l| !l.starts_with("```")).collect()
+    }
+
+    /// The model that the README shows under "Business rules": its first block that is a diagram
+    /// with rule lines. It is set as text there, because a `mermaid` block is drawn where the
+    /// README is rendered, and the lines it is about are comments that a drawing does not show.
+    pub fn model() -> String {
+        let mut blocks = README.split("\n```").skip(1).step_by(2);
+        let block = blocks.find(|b| b.lines().nth(1).map(str::trim) == Some("erDiagram") && b.contains("%% rule "));
+        let block = block.expect("the README shows a model with rules");
+        block.lines().skip(1).map(|l| format!("{l}\n")).collect()
+    }
+
+    /// The block of the README that follows the line `line`.
+    pub fn block_after(line: &str) -> String {
+        let at = README.lines().position(|l| l == line).unwrap_or_else(|| panic!("the README has no line: {line}"));
+        let mut lines = README.lines().skip(at + 1).skip_while(|l| !l.starts_with("```"));
+        lines.next();
+        lines.take_while(|l| !l.starts_with("```")).map(|l| format!("{l}\n")).collect()
+    }
+
+    /// What the README shows as the file at `path`: the block after the line that names it.
+    pub fn file(path: &str) -> String {
+        block_after(&format!("`{path}`:"))
+    }
+
+    /// Fails unless `shown` is what `printed` says, in that order. `...` stands for what the
+    /// README leaves out: lines, or the rest of a line.
+    pub fn assert_shown(printed: &str, shown: &[&str]) {
+        let mut rest = printed.lines();
+        for want in shown.iter().filter(|l| **l != "...") {
+            let found = match want.strip_suffix("...") {
+                Some(start) => rest.any(|l| l.starts_with(start)),
+                None => rest.any(|l| l == *want),
+            };
+            assert!(found, "not printed, or not in this order: {want}\n--- printed:\n{printed}");
+        }
+    }
+
+    fn edited(pairs: &[(&str, &str)]) -> String {
+        let mut text = EXAMPLE.to_owned();
+        for (from, to) in pairs {
+            assert!(text.contains(from), "the example has no: {from}");
+            text = text.replacen(from, to, 1);
+        }
+        text
+    }
+
+    /// With the five slips of "What the check finds".
+    pub fn with_slips() -> String {
+        edited(&[
+            ("An order has at least one `ORDER_LINE`.", "An order has at least one `ORDER_LINES`. #draft"),
+            ("%% rule own_orders rejects:", "%% rule own_order rejects:"),
+            ("%% rule refund_cap invariant on PAYMENT.amount:", "%% rule refund_cap invariant on PAYMENT.amout:"),
+            ("only for a payment in `PAYMENT.status=captured`.", "only for a payment in `PAYMENT.status=capturd`."),
+            ("points>=5000 => tier=gold", "points>=6000 => tier=gold"),
+        ])
+    }
+
+    /// With the change of "When a rule changes": a statement changed, a rule added.
+    pub fn changed() -> String {
+        edited(&[
+            ("never exceeds `PAYMENT.amount`.", "never exceeds `PAYMENT.amount` less the fees of the provider."),
+            (
+                "    %% rule refund_only_captured transition",
+                "    %% rule refund_window transition on REFUND: A refund is created at most 90 days after its payment was captured.\n    %% rule refund_only_captured transition",
+            ),
+        ])
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Side {
     Text { name: String, text: String },

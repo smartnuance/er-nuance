@@ -11,8 +11,8 @@ use crate::diff::{self, Status};
 use crate::model::Cardinality;
 use crate::scene::{
     COL_GAP, DESC_PAD, DESC_W, Font, GROUP_HEADER_H, GROUP_LIST_MAX, GROUP_LIST_ROW, GROUP_SUB_H,
-    HEADER_H, NodeRef, PAD, ROW_H, Scene, TAG_AFTER_NAME, TAG_DOT, TAG_GAP, VisEdge, Which,
-    group_tags,
+    HEADER_H, NodeRef, PAD, ROW_H, RULE_MARK, Scene, TAG_AFTER_NAME, TAG_DOT, TAG_GAP, VisEdge,
+    Which, group_tags, rule_badge,
 };
 
 /// Tag colors, far apart in hue, handed out in order of first appearance (dark, light theme).
@@ -107,6 +107,8 @@ pub struct Palette {
     pub accent: Color32,
     pub neighbour: Color32,
     pub search: Color32,
+    /// What the selected business rule reaches.
+    pub rule: Color32,
     pub pk: Color32,
     pub fk: Color32,
     pub added: Color32,
@@ -133,6 +135,7 @@ impl Palette {
                 accent: Color32::from_rgb(0x5a, 0xa9, 0xff),
                 neighbour: Color32::from_rgb(0x9a, 0xc8, 0xff),
                 search: Color32::from_rgb(0xff, 0xc8, 0x3d),
+                rule: Color32::from_rgb(0xc7, 0x7d, 0xff),
                 pk: Color32::from_rgb(0xe8, 0xb8, 0x4a),
                 fk: Color32::from_rgb(0x7f, 0xb6, 0xff),
                 added: Color32::from_rgb(0x5c, 0xc9, 0x8a),
@@ -156,6 +159,7 @@ impl Palette {
                 accent: Color32::from_rgb(0x1f, 0x6f, 0xeb),
                 neighbour: Color32::from_rgb(0x5d, 0x9b, 0xf0),
                 search: Color32::from_rgb(0xe0, 0x9a, 0x00),
+                rule: Color32::from_rgb(0x8e, 0x44, 0xad),
                 pk: Color32::from_rgb(0xb0, 0x7d, 0x00),
                 fk: Color32::from_rgb(0x1f, 0x6f, 0xeb),
                 added: Color32::from_rgb(0x1f, 0x9d, 0x55),
@@ -236,6 +240,8 @@ pub struct Highlight {
     pub neighbours: HashSet<NodeRef>,
     /// Entities matching the search.
     pub search: HashSet<usize>,
+    /// What the selected business rule reaches: entities, or the collapsed groups holding them.
+    pub rule: HashSet<NodeRef>,
     pub hovered_edge: Option<usize>,
     /// Highlighted tags, by index into the diagram's tags.
     pub tags: HashSet<usize>,
@@ -320,6 +326,8 @@ impl Canvas<'_> {
     fn outline(&self, n: NodeRef, base: Stroke, search_hit: bool) -> Stroke {
         if self.hl.selected == Some(n) {
             Stroke::new(2.5, self.pal.accent)
+        } else if self.hl.rule.contains(&n) {
+            Stroke::new(2.5, self.pal.rule)
         } else if search_hit {
             Stroke::new(2.5, self.pal.search)
         } else if self.hl.neighbours.contains(&n) {
@@ -673,6 +681,20 @@ impl Canvas<'_> {
             }
             x += (w + TAG_GAP) * z;
         }
+        // Where the next chip would be: how many business rules reach the entity. Its corners
+        // are less round than those of a tag.
+        let rules = scene.rules.of_entity[e].len();
+        if rules > 0 {
+            let chip = Rect::from_min_max(pos2(x, cy - 8.0 * z), pos2(x + geom.rule_w * z, cy + 8.0 * z));
+            self.painter.rect(
+                chip,
+                self.radius(3.0),
+                self.pal.ent_fill.gamma_multiply(0.85),
+                Stroke::new(1.2, self.pal.rule),
+                StrokeKind::Inside,
+            );
+            self.text(chip.center(), Align2::CENTER_CENTER, &rule_badge(rules), Font::Small, self.pal.rule);
+        }
     }
 
     fn entity_body(&self, scene: &Scene, e: usize, r: Rect, header: Rect, desc_h: f32) {
@@ -833,6 +855,10 @@ impl Canvas<'_> {
                 let w = self.text_width(&a.name, Font::Field);
                 self.painter
                     .hline(x_name..=x_name + w, y, Stroke::new(1.0, self.pal.removed));
+            }
+            // A business rule names this field.
+            if !scene.rules.of_field[e][i].is_empty() {
+                self.text(pos2(r.max.x - PAD * z, y), Align2::RIGHT_CENTER, RULE_MARK, Font::Field, self.pal.rule);
             }
             top += row_h;
         }

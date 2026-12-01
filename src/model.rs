@@ -109,6 +109,8 @@ pub struct Diagram {
     pub warnings: Vec<String>,
     /// Set for roadmaps (flowchart sources); `None` for ER diagrams.
     pub roadmap: Option<crate::roadmap::Roadmap>,
+    /// Business rules from `%% rule` lines; empty for roadmaps.
+    pub rules: crate::rules::Rules,
     index: HashMap<String, usize>,
 }
 

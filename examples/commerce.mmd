@@ -25,6 +25,58 @@ erDiagram
     %% describe PRICE: #derived The effective price of a variant in a price list.
     %% describe AUDIT_LOG: #append-only #pii Who did what, and when.
 
+    %% Business rules, shown in the details panel of the entities they reach. `ernuance guide` explains these lines.
+    %% rule personal_data definition: Personal data is whatever identifies a person: a name, a postal or e-mail address, a phone number.
+    %% rule append_only transition on #append-only: Rows are only inserted, never updated or deleted; a correction is a new row.
+    %% rule derived_values transition on #derived: A derived value is written by the system only, never by a user.
+    %% rule pii_erasure reaction on #pii: #gdpr When a customer asks for erasure, their personal data is anonymised within 30 days; what bookkeeping law requires is kept.
+    %% rule pii_erasure why: GDPR article 17; invoices and the addresses on them have to be kept.
+    %% rule pii_erasure why: What counts as personal data is said in rule:personal_data.
+    %% rule catalog_public access on group Catalog: Anyone reads the catalog, signed in or not.
+    %% rule order_has_lines invariant on ORDER: An order has at least one `ORDER_LINE`.
+    %% rule order_frozen transition on ORDER: Once an order is placed, its lines and amounts never change; corrections are made by return and refund.
+    %% rule order_addresses invariant on ORDER.shipping_address_id, ORDER.billing_address_id: Both addresses of an order belong to the customer who placed it (`ADDRESS.customer_id`).
+    %% rule own_orders access on ORDER: A customer reads only the orders they placed; staff with the role `support` read all.
+    %% rule own_orders accepts: Anna opens her own order
+    %% rule own_orders rejects: Anna requests an order of Ben by its id and gets "not found"
+    %% lifecycle PAYMENT.status: [*] --> pending --> authorized --> captured --> refunded
+    %% lifecycle PAYMENT.status: pending --> failed
+    %% lifecycle PAYMENT.status: authorized --> failed : authorization expired or was voided
+    %% rule refund_cap invariant on PAYMENT.amount: The sum of `REFUND.amount` over the refunds of a payment never exceeds `PAYMENT.amount`.
+    %% rule refund_cap why: Card schemes reject over-refunds, and finance reconciles per payment.
+    %% rule refund_cap accepts: payment 100.00; refunds 60.00 and 40.00
+    %% rule refund_cap rejects: payment 100.00; refunds 60.00 and 40.01
+    %% rule payment_covers_order invariant on PAYMENT.amount: The captured payments of an order never add up to more than the total of that order.
+    %% rule payment_covers_order why: What is paid too much has to be sent back by hand, and the provider charges for it.
+    %% rule payment_covers_order accepts: order of 80.00; payments of 50.00 and 30.00
+    %% rule payment_covers_order rejects: order of 80.00; payments of 50.00 and 30.01
+    %% rule payment_currency invariant on PAYMENT: A payment is made in `ORDER.currency`, the currency of its order.
+    %% rule payment_method_owner invariant on PAYMENT.method_id: A payment uses a `PAYMENT_METHOD` of the customer who placed the order.
+    %% rule payment_method_owner rejects: Anna pays her order with a card that Ben stored
+    %% rule own_payments access on PAYMENT: A customer reads the payments of their own orders only; staff with the role `finance` read all, and only the system creates or changes a payment.
+    %% rule own_payments accepts: Anna sees both payments of her order
+    %% rule own_payments rejects: staff with the role `support` open a payment
+    %% rule capture_window reaction on PAYMENT.status: When a payment has been in `PAYMENT.status=authorized` for 7 days, the system voids the authorization and sets it to `PAYMENT.status=failed`.
+    %% rule capture_window why: Card schemes release an authorization after 7 days; a capture that comes later is declined.
+    %% rule payment_failed_notice reaction on PAYMENT.status: When a payment fails, the system e-mails the customer and keeps the order for 24 hours before it cancels it.
+    %% rule payment_failed_notice why: Most failed payments are a declined card that the customer replaces within minutes; cancelling at once would lose the order.
+    %% rule payment_failed_notice example: the payment fails at 10:00 and the customer pays with another card at 16:00; the order goes on
+    %% rule payment_failed_notice example: the payment fails at 10:00 and nothing is paid by 10:00 the next day; the order is cancelled and its stock is released
+    %% rule refund_only_captured transition on REFUND: A refund is created only for a payment in `PAYMENT.status=captured`.
+    %% rule return_refund reaction on RETURN: When a return is approved, the system creates a `REFUND` for the returned lines.
+    %% rule loyalty_balance derivation on LOYALTY_ACCOUNT.points: `LOYALTY_ACCOUNT.points` is the sum of `LOYALTY_TRANSACTION.delta` over the transactions of the account.
+    %% rule loyalty_balance example: +120, -50 and +10 give 80 points
+    %% rule loyalty_tier decision on LOYALTY_ACCOUNT.tier, LOYALTY_ACCOUNT.points: The tier follows from the points balance.
+    %% rule loyalty_tier case: points<1000 => tier=bronze
+    %% rule loyalty_tier case: points=1000..<5000 => tier=silver
+    %% rule loyalty_tier case: points>=5000 => tier=gold
+    %% rule loyalty_tier example: points=4999 => tier=silver
+    %% rule stock_on_hand derivation on STOCK_LEVEL.on_hand: `STOCK_LEVEL.on_hand` is the sum of `STOCK_MOVEMENT.delta` over the movements of that variant in that warehouse.
+    %% rule one_default_address invariant on ADDRESS.is_default: A customer has at most one address with `ADDRESS.is_default` set.
+    %% rule category_tree invariant on CATEGORY.parent_id: A category is never its own ancestor.
+    %% rule review_after_purchase access on REVIEW: #draft A customer writes a `REVIEW` only for a `PRODUCT` that one of their orders contains.
+    %% rule review_after_purchase why: Asked for by marketing. Still open: does an order that was returned count?
+
     %% ---- Customers
     CUSTOMER ||--o{ ADDRESS : "has"
     CUSTOMER }o--o| CUSTOMER_SEGMENT : "belongs to"

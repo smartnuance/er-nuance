@@ -211,7 +211,13 @@ impl ErApp {
             }
             A::DeleteField(e, i) => {
                 let Some((id, name)) = self.field_of(e, i) else { return true };
-                let label = format!("{}: removed field {name}", self.er_name(&id));
+                // Rules that name the field stay in the file; the checker reports them.
+                let rules = match self.scene.as_ref().map_or(0, |s| s.rules.of_field[e][i].len()) {
+                    0 => String::new(),
+                    1 => " · 1 rule still names it".to_owned(),
+                    n => format!(" · {n} rules still name it"),
+                };
+                let label = format!("{}: removed field {name}{rules}", self.er_name(&id));
                 self.edit(ctx, &label, |t| er_edit::set_field(t, &id, i, &name, None));
             }
             A::MoveField(e, i, up) => {
@@ -352,6 +358,7 @@ impl ErApp {
         close = false;
         if let Some(id) = self.er.confirm_delete.clone() {
             let rels = self.scene.as_ref().and_then(|s| Some(s.diagram.relationships_of(s.diagram.entity_index(&id)?).count())).unwrap_or(0);
+            let rules = self.scene.as_ref().and_then(|s| Some(s.rules.naming(s.diagram.entity_index(&id)?))).unwrap_or(0);
             let name = self.er_name(&id);
             window("Delete entity").show(ctx, |ui| {
                 ui.label(format!(
@@ -362,6 +369,12 @@ impl ErApp {
                         n => format!(" and its {n} relationships"),
                     }
                 ));
+                if rules > 0 {
+                    ui.label(format!(
+                        "{rules} rule{} it. Rules stay in the file and are reported as issues until they are changed there.",
+                        if rules == 1 { " names" } else { "s name" }
+                    ));
+                }
                 let (ok, cancel) = ok_cancel(ui, "Delete", false);
                 if ok {
                     commit = Some(Commit::Delete);

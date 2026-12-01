@@ -4,8 +4,11 @@ mod app;
 mod canvas;
 #[cfg(not(target_arch = "wasm32"))]
 mod cli;
+mod decision;
 mod diff;
 mod editor;
+#[cfg(not(target_arch = "wasm32"))]
+mod export;
 mod flowchart;
 mod grouping;
 mod layout;
@@ -20,9 +23,12 @@ mod richtext;
 mod roadmap;
 mod er_edit;
 mod roadmap_edit;
+mod rules;
 mod scene;
 mod source;
 mod timeline;
+#[cfg(not(target_arch = "wasm32"))]
+mod trace;
 mod vcs;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,6 +44,7 @@ fn main() -> eframe::Result {
     let initial = match launch {
         cli::Launch::View(path) => path.map(|p| source::Source::View(source::Side::File(p))),
         cli::Launch::Diff { old, new } => Some(source::Source::Diff { old, new }),
+        cli::Launch::Print(printed) => std::process::exit(printed.emit()),
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

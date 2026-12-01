@@ -63,6 +63,8 @@ pub fn parse(src: &str) -> Diagram {
                 }
             } else if directive(rest, "group").is_some() {
                 d.warnings.push(format!("line {lineno}: `%% group` does not apply to roadmaps; epics are subgraphs"));
+            } else if crate::rules::directive(rest).is_some_and(|dir| dir.is_rule_line()) {
+                d.warnings.push(format!("line {lineno}: `%% rule` lines belong in ER diagrams; a roadmap has no rules"));
             }
             continue;
         }
@@ -374,6 +376,14 @@ fn node_ref(s: &str) -> Option<(String, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_lines_in_a_roadmap_are_warned_about() {
+        let d = parse("flowchart LR\na --> b\n%% rule aaa invariant on a: Not here.\n%% rule of thumb: a comment\n");
+        assert_eq!(d.warnings.len(), 1, "{:?}", d.warnings);
+        assert!(d.warnings[0].starts_with("line 3"), "{}", d.warnings[0]);
+        assert!(d.rules.rules.is_empty());
+    }
     use crate::model::RelKind;
     use crate::roadmap::{Plan, Rating, TicketType};
 

@@ -23,6 +23,12 @@ pub fn parse_any(text: &str) -> Diagram {
 
 const KEYWORDS: [&str; 3] = ["erDiagram", "flowchart", "graph"];
 
+/// `text` without the byte-order mark some editors put first. It is on the first line only, so
+/// line numbers stay the same.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn diagram_keyword(src: &str) -> Option<&'static str> {
     src.lines().find_map(|l| KEYWORDS.iter().copied().find(|k| l.trim_start().starts_with(k)))
 }
@@ -31,6 +37,7 @@ fn diagram_keyword(src: &str) -> Option<&'static str> {
 /// all `erDiagram` blocks, concatenated, or the first `flowchart` / `graph` block. Otherwise returns
 /// `src` unchanged.
 pub fn extract_source(src: &str) -> String {
+    let src = without_bom(src);
     if !src.contains("```") {
         return src.to_owned();
     }
@@ -91,6 +98,7 @@ fn block_keyword(lines: &[&str], r: &std::ops::Range<usize>) -> Option<&'static 
 /// ```` ```mermaid ```` block whose diagram is a `flowchart` / `graph`, or all lines without fences.
 /// `extract_source` returns exactly these lines for a roadmap.
 pub fn diagram_lines(text: &str) -> std::ops::Range<usize> {
+    let text = without_bom(text);
     let lines: Vec<&str> = text.lines().collect();
     if !text.contains("```") {
         return 0..lines.len();
@@ -107,6 +115,7 @@ pub fn diagram_lines(text: &str) -> std::ops::Range<usize> {
 /// when there are no such blocks.
 #[allow(clippy::single_range_in_vec_init)]
 pub fn er_blocks(text: &str) -> Vec<std::ops::Range<usize>> {
+    let text = without_bom(text);
     let lines: Vec<&str> = text.lines().collect();
     if !text.contains("```") {
         return vec![0..lines.len()];
@@ -181,6 +190,8 @@ pub enum Item {
     Describe { id: String, text: String },
     /// `%% group Name: A, B`.
     Group { name: String, members: Vec<String> },
+    /// A business rule line: `%% rule …` (see [`crate::rules`]).
+    Rule(crate::rules::Directive),
     /// Blank lines, comments, front matter, keywords the navigator ignores.
     Skip,
     /// A line that could not be read: the warning.
@@ -200,6 +211,7 @@ pub struct Scanned {
 /// n-th `Rel` is the n-th relationship of [`parse`]; the fields of an entity come in the order of
 /// its attributes.
 pub fn scan(text: &str) -> Vec<Scanned> {
+    let text = without_bom(text);
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut current: Option<String> = None;
@@ -251,7 +263,7 @@ fn scan_line(
             };
         }
         let Some(group) = directive(rest, "group") else {
-            return Item::Skip;
+            return crate::rules::directive(rest).map_or(Item::Skip, Item::Rule);
         };
         let Some((name, members)) = group.split_once(':') else {
             return Item::Bad(format!("group directive without `:` — `{rest}`"));
@@ -339,16 +351,28 @@ pub fn parse(src: &str) -> Diagram {
         }
         e
     };
+    let mut rule_lines: Vec<(usize, crate::rules::Directive)> = Vec::new();
+    // Whether an entity block is open, and the rule lines written inside one.
+    let (mut open, mut in_block) = (false, Vec::new());
     for s in scan(src) {
         match s.item {
-            Item::Erd | Item::Skip | Item::Close => {}
-            Item::Header { id, label, inline, .. } => {
+            Item::Erd | Item::Skip => {}
+            Item::Close => open = false,
+            Item::Header { id, label, inline, closes } => {
                 let e = set_label(&mut d, &id, label);
                 d.entities[e].attributes.extend(inline);
+                open = !closes;
             }
-            Item::Field { id, attr, .. } => {
+            Item::Field { id, attr, closes } => {
                 let e = d.ensure_entity(&id);
                 d.entities[e].attributes.push(attr);
+                open &= !closes;
+            }
+            Item::Rule(dir) => {
+                if open && dir.is_rule_line() {
+                    in_block.push(s.line);
+                }
+                rule_lines.push((s.line, dir));
             }
             Item::Bare { id, label } => {
                 set_label(&mut d, &id, label);
@@ -371,7 +395,11 @@ pub fn parse(src: &str) -> Diagram {
                 Some(g) => g.members.extend(members),
                 None => d.groups.push(GroupDef { name, members }),
             },
-            Item::Bad(w) | Item::BadClose(w) => d.warnings.push(w),
+            Item::Bad(w) => d.warnings.push(w),
+            Item::BadClose(w) => {
+                open = false;
+                d.warnings.push(w);
+            }
         }
     }
 
@@ -406,7 +434,34 @@ pub fn parse(src: &str) -> Diagram {
             }
         }
     }
+    let mut rules = crate::rules::fold(rule_lines, &d);
+    rules.misplaced(in_block, stray_rule_lines(src));
+    d.rules = rules;
     d
+}
+
+/// The lines of a Markdown text that read as rule lines but stand outside every code fence, where
+/// nothing reads them. None when the text has no fenced ER diagram.
+fn stray_rule_lines(text: &str) -> Vec<usize> {
+    let text = without_bom(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let blocks = er_blocks(text);
+    if blocks.len() == 1 && blocks[0] == (0..lines.len()) {
+        return Vec::new();
+    }
+    let (mut fenced, mut stray) = (false, Vec::new());
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced
+            && let Some(rest) = t.strip_prefix("%%")
+            && crate::rules::directive(rest.trim()).is_some_and(|d| d.is_rule_line())
+        {
+            stray.push(i);
+        }
+    }
+    stray
 }
 
 /// `group …` / `@group …` → the text after the keyword.
@@ -628,10 +683,31 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_is_not_part_of_the_first_line() {
+        let d = parse("\u{feff}erDiagram\nA ||--o{ B : x\n");
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+        assert_eq!(d.entities.len(), 2);
+        assert!(parse_any("\u{feff}flowchart LR\na --> b\n").is_roadmap());
+        let md = "\u{feff}```mermaid\nerDiagram\nA ||--o{ B : x\n```\n";
+        assert_eq!(er_blocks(md), vec![1..3]);
+        assert_eq!(parse_any(md).entities.len(), 2);
+        assert_eq!(diagram_lines("\u{feff}```mermaid\nflowchart LR\na --> b\n```\n"), 1..3);
+        assert!(extract_source("\u{feff}```mermaid\nflowchart LR\na --> b\n```\n").starts_with("flowchart"));
+    }
+
+    #[test]
     fn scan_marks_one_line_fields() {
         let items = scan("erDiagram\nA { int x }\nB {\n int y }\n");
         assert!(matches!(&items[1].item, Item::Header { inline: Some(a), closes: true, .. } if a.name == "x"));
         assert!(matches!(&items[3].item, Item::Field { closes: true, .. }));
+    }
+
+    #[test]
+    fn scan_reads_rule_lines_and_leaves_other_comments() {
+        let items = scan("erDiagram\n%% rule aaa invariant on A: A.\n%% a comment\n%% group G: A\nA\n");
+        assert!(matches!(&items[1].item, Item::Rule(crate::rules::Directive::Rule { id, .. }) if id == "aaa"));
+        assert_eq!(items[2].item, Item::Skip);
+        assert!(matches!(&items[3].item, Item::Group { name, .. } if name == "G"));
     }
 
     #[test]
